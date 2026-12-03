@@ -45,8 +45,10 @@ export function routeMap(goal, forbidden = new Set()) {
   }
   return { distance, ways };
 }
+const certificates = new Map();
 export function certifyPair(start, goal) {
-  const map = routeMap(goal);
+  if (!certificates.has(goal)) certificates.set(goal, routeMap(goal));
+  const map = certificates.get(goal);
   const par = (map.distance.get(start) ?? Infinity) - 1;
   let word = start, stock = '';
   if (par >= 3 && par <= 5) {

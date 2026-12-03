@@ -8,10 +8,11 @@ const stock = {
   goal:['#34674d','#254c3a','#fff7db'],
   landing:['#d3e2ce','#829d82','#234f38'],
   fresh:['#faf5e7','#d3c7ac','#847967'],
-  preview:['#e4c376','#ad8a47','#3e3122']
+  preview:['#efce7e','#ab7f39','#422f19'],
+  ghost:['#fbf1d7','#c1a675','#8e7447']
 };
 function typeBlock(x,y,w,h,letter,color,draft) {
-  const [paper,edge,ink]=stock[color], grain=color==='wood' || color==='start' || color==='shared';
+  const [paper,edge,ink]=stock[color], grain=['wood','start','shared','preview'].includes(color);
   return `<g transform="translate(${x.toFixed(2)} ${y.toFixed(2)})">
     <path fill="${edge}" d="M1 2h${w-2}v${h-1}l-2 3H3l-2-2z"/>
     <rect x="1" y="0" width="${w-2}" height="${h-2}" rx="2" fill="${paper}" stroke="${draft?'#a9854c':edge}" stroke-width="1.15" ${draft?'stroke-dasharray="3 2"':''}/>
@@ -22,12 +23,17 @@ function smallText(x,y,text,color='#665741',anchor='start',size=10) {
   return `<text x="${x}" y="${y}" text-anchor="${anchor}" font-family="Menlo,monospace" font-size="${size}" font-weight="600" fill="${color}">${text}</text>`;
 }
 export function drawBridge(state, draft, inspection) {
-  const rows=[{word:state.plate.start,n:0,kind:'start'}];
+  let rows=[{word:state.plate.start,n:0,kind:'start'}];
   for(const cut of state.cuts) rows.push({...cut,kind:'cut'});
   if (state.done) rows.push({word:state.plate.goal,n:seamLength(tip(state),state.plate.goal),kind:'goal'});
-  else if (draft && inspection.partial) rows.push({word:draft+'·',n:inspection.tail,kind:'draft'});
-  else if (draft && inspection.n) rows.push({word:draft,n:inspection.n,kind:'draft'});
-  else if (!state.cuts.length) rows.push({word:state.plate.start.slice(-2)+'···',n:2,kind:'blank'});
+  else if (draft && inspection.tail) {
+    const matched=inspection.n || draft.length;
+    rows.push({word:inspection.n ? draft : inspection.tail+'·',n:inspection.tail.length,matched,kind:'draft'});
+  } else if (!state.cuts.length && !draft) {
+    rows.push({word:state.plate.start.slice(-2)+'···',n:2,matched:2,kind:'blank'});
+  }
+  const trimmed=state.plate.endless ? Math.max(0,rows.length-5) : 0;
+  if (trimmed) rows=rows.slice(trimmed);
   let column=0, width=0;
   rows.forEach((row,i)=>{
     if(i) column+=rows[i-1].word.length-row.n;
@@ -35,33 +41,42 @@ export function drawBridge(state, draft, inspection) {
   });
   const unit=Math.min(52,668/width), gap=Math.min(61,251/Math.max(1,rows.length-1));
   const height=Math.min(50,gap-6), x0=29, y0=31+Math.max(0,(228-(rows.length-1)*gap)*.23);
-  let svg='';
+  let svg=trimmed ? smallText(31,24,'EARLIER CUTS / '+trimmed,'#685643','start',10) : '';
   rows.forEach((row,i)=>{
     const x=x0+row.col*unit,y=y0+gap*i,next=rows[i+1];
+    svg+='<g class="bridge-row '+row.kind+'">';
     if(i) {
       for(let k=0;k<Math.min(row.n,row.word.length);k++) {
+        const active=row.kind==='draft' && k<row.matched;
         const cx=x+(k+.5)*unit, top=y-gap+height-1, half=unit*.17;
-        svg+=`<path d="M${cx-half} ${top}h${2*half}l${-half*.34} ${(y-top)*.55}l${half*.34} ${(y-top)*.45}h${-2*half}l${half*.34} ${-(y-top)*.45}z" fill="#d6a357" stroke="#986537" stroke-width=".9"/>`;
+        svg+=`<path d="M${cx-half} ${top}h${2*half}l${-half*.34} ${(y-top)*.55}l${half*.34} ${(y-top)*.45}h${-2*half}l${half*.34} ${-(y-top)*.45}z" fill="${active?'#f6da88':'#d6a357'}" stroke="#986537" stroke-width=".9" ${row.kind==='draft'&&!active?'opacity=".4"':''}/>`;
       }
     }
     for(let j=0;j<row.word.length;j++) {
       const incoming=j<row.n, outgoing=next && j>=row.word.length-next.n;
       const kind=row.kind, draft=kind==='draft'||kind==='blank';
       const landing=kind==='draft' && inspection.valid && inspection.close && j>=row.word.length-inspection.close;
-      const color=kind==='goal'?'goal':draft?(incoming?'preview':landing?'landing':'fresh'):incoming||outgoing?'shared':kind==='start'?'start':'wood';
-      svg+=typeBlock(x+j*unit,y,unit,height,row.word[j],color,draft && !incoming);
+      const previewTail=next?.kind==='draft' && outgoing;
+      const offered=previewTail && j>=row.word.length-next.n+next.matched;
+      const color=kind==='goal'?'goal':draft?(incoming?(j<row.matched?'preview':'ghost'):landing?'landing':'fresh'):
+        previewTail?(offered?'ghost':'preview'):incoming||outgoing?'shared':kind==='start'?'start':'wood';
+      svg+=typeBlock(x+j*unit,y,unit,height,row.word[j],color,draft && (!incoming || j>=row.matched));
     }
-    const label=row.kind==='start'?'NEAR BANK':row.kind==='goal'?'FAR BANK':row.kind==='blank'?'FIRST CUT':row.kind==='draft'?'IN PROOF':row.n+'-LET ×'+multiplier(row.n);
-    const labelX=x+row.word.length*unit+9;
-    const left=labelX>670, color=row.kind==='goal'?'#2d644e':'#67462e';
-    const tx=left?x-10:labelX, ty=y+height*.62;
-    if(row.kind==='cut') svg+=`<rect x="${left?tx-79:tx-3}" y="${ty-14}" width="82" height="20" rx="2" fill="#eddbad" stroke="#b29765"/>`;
-    svg+=smallText(tx+(left?0:2),ty,label,color,left?'end':'start',row.kind==='cut'?14:12);
+    const label=row.kind==='start'?(state.plate.endless?'FIRST TIMBER':'NEAR BANK'):row.kind==='goal'?'FAR BANK':
+      row.kind==='blank'?'FIRST CUT':row.kind==='draft'?(row.matched>=3?'DEEP JOINT':row.matched>=2?'2-LETTER JOINT':'ALIGNING'):
+      state.plate.endless?'+'+(row.base+row.rare):row.n+'-LET ×'+multiplier(row.n);
+    const labelX=x+row.word.length*unit+9, size=row.kind==='draft'?14:12;
+    const tagWidth=Math.ceil(label.length*size*.61)+14;
+    const left=labelX+tagWidth>750, color=row.kind==='goal'?'#2d644e':'#67462e';
+    const tx=left?x-9:labelX, ty=y+height*.62;
+    const tag=row.kind==='cut'||row.kind==='draft';
+    if(tag) svg+=`<rect x="${left?tx-tagWidth:tx}" y="${ty-15}" width="${tagWidth}" height="21" rx="2" fill="${row.kind==='draft'&&row.matched>=3?'#efd08b':'#eddbad'}" stroke="#b29765"/>`;
+    svg+=smallText(tx+(left?-7:7),ty,label,color,left?'end':'start',size);
+    svg+='</g>';
   });
   if(rows.at(-1).kind==='blank') {
     const yy=y0+gap+height+34;
-    svg+=smallText(32,yy,'BEGIN WITH A TAIL OF '+state.plate.start.toUpperCase(), '#87583b','start',12);
-    svg+=`<text x="32" y="${yy+28}" font-family="Georgia,serif" font-size="22" fill="#42392c">Type a word, or try one from the tray.</text>`;
+    svg+=`<text x="32" y="${yy+16}" font-family="Georgia,serif" font-size="22" fill="#42392c">Start with ${state.plate.start.slice(-2).toUpperCase()}, or a longer tail.</text>`;
   }
   return `<svg class="bridge-diagram" viewBox="0 0 768 333" role="img" aria-label="Bridge: ${rows.map(r=>r.word).join(' to ')}"><title>Letterpress bridge</title>${svg}</svg>`;
 }

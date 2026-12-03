@@ -1,3 +1,6 @@
+import { certifyPair, fittingWords } from './seams.js';
+import { words } from './dictionary.js';
+
 // The two anchors are free; par counts only the words a player cuts.
 export const plates = [
   ['Paper Wharf', 'paper', 'bowline', 'h', 3],
@@ -14,17 +17,41 @@ export const plates = [
   ['The Last Loom', 'timber', 'spindle', 'r', 5]
 ].map(([name, start, goal, pin, par], plate) => ({ name, start, goal, pin, par, plate, limit: 5 }));
 
-// Cross the two banks in a deterministic date-seeded order. Only certified pairs enter play.
-export function dailyPlate(day, certify) {
-  const starts = ['paper','timber','clover','birch','cherry','heron','cinder','silver','limpet','bookend','plum','otter','raven'];
-  const goals = ['bowline','spindle','pebble','maple','lantern','fern','marsh','rivet','anchor','amber','copper'];
-  const size = starts.length * goals.length;
-  for (let trial = 0; trial < size; trial++) {
-    const index = (day * 19 + trial * 17) % size;
-    const start = starts[index % starts.length], goal = goals[Math.floor(index / starts.length)];
-    const { par, ways, pinPool } = certify(start, goal);
-    if (par >= 3 && par <= 5 && ways >= 2)
-      return { name:'Daybreak Crossing', daily:true, start, goal, par, limit:5, pin:pinPool[day % pinPool.length], day };
+const starts = ['paper','timber','clover','birch','cherry','heron','cinder','silver','limpet','bookend','plum','otter','raven'];
+const goals = ['bowline','spindle','pebble','maple','lantern','fern','marsh','rivet','anchor','amber','copper'];
+const firstDay = Date.UTC(2026,11,2) / 86400000;
+const wrap = (n, count) => ((n % count) + count) % count;
+let dailyStock;
+
+// Walk each of the v1 pairs once, in the same seeded order, then discard
+// uncertified crossings before rotating. No pair repeats within a cycle.
+export function dailyPlate(day) {
+  if (!dailyStock) {
+    dailyStock = [];
+    const size = starts.length * goals.length;
+    for (let i=0; i<size; i++) {
+      const index = ((firstDay+i) * 19) % size;
+      const start = starts[index % starts.length], goal = goals[Math.floor(index / starts.length)];
+      const {par, ways, pinPool} = certifyPair(start, goal);
+      if (par>=3 && par<=5 && ways>=2) dailyStock.push({start,goal,par,pinPool});
+    }
   }
-  throw new Error('No certified crossing in the daily pool.');
+  const number = day-firstDay+1;
+  const {start,goal,par,pinPool} = dailyStock[wrap(number-1,dailyStock.length)];
+  return {name:'Daybreak Crossing',daily:true,start,goal,par,limit:5,
+    pin:pinPool[wrap(day,pinPool.length)],day,number};
+}
+
+let readyStock;
+function hasRun(word, depth, used = new Set()) {
+  if (depth===0) return true;
+  used.add(word);
+  const found = fittingWords(word).some(next => !used.has(next) && hasRun(next,depth-1,used));
+  used.delete(word);
+  return found;
+}
+export function endlessPlate(previous, random = Math.random) {
+  readyStock ??= words.filter(word => fittingWords(word).length>=2 && hasRun(word,4));
+  const choices = readyStock.filter(word => word!==previous);
+  return {name:'Endless Timber',start:choices[Math.floor(random()*choices.length)],endless:true};
 }

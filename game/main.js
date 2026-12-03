@@ -1,145 +1,257 @@
-import { plates, dailyPlate } from './puzzles.js';
-import { certifyPair } from './seams.js';
-import { openBridge, tip, remaining, inspectCut, lockCut, undoCut, reachableCuts, score, brassPoints } from './engine.js';
+import { plates, dailyPlate, endlessPlate } from './puzzles.js';
+import { openBridge, tip, remaining, inspectCut, lockCut, undoCut, reachableCuts, score, starsFor } from './engine.js';
 import { drawBridge } from './board.js';
 import { makersMark } from './prints.js';
 import { knock } from './audio.js';
-import { upper, pad, benchMarkup, setterMarkup, receiptMarkup, guideMarkup } from './ui.js';
+import { soundOn, setSound, workshopStars, streak, highScore, recordHigh, recordBridge } from './progress.js';
+import { upper, benchMarkup, setterMarkup, receiptMarkup, guideMarkup, catalogueMarkup, shareText } from './ui.js';
 
 const $ = id => document.getElementById(id);
-const book = openBridge(plates[0]);
-let state=book, bookState=book, dayState, draft='', guide=false, sound=false, routes=[], hint='', last='';
-const bestKey=()=> 'dovetail:best:'+state.plate.start+'-'+state.plate.goal;
-const bestMemory=new Map();
-function bestScore(save) {
-  let value=bestMemory.get(bestKey()) || 0;
-  try { value=Math.max(value,Number(localStorage.getItem(bestKey()))||0); } catch {}
-  if(save && score(state)>value) {
-    value=score(state); bestMemory.set(bestKey(),value);
-    try { localStorage.setItem(bestKey(),String(value)); } catch {}
-  }
-  return value;
-}
-function resetDraft() { draft=''; hint=''; last=''; }
-function returnFocus() { $('word')?.focus({preventScroll:true}); }
+const today = () => Math.floor(Date.now()/86400000);
+const states = {workshop:openBridge(plates[0])};
+let mode='workshop', surface='bench', returnSurface='bench';
+let draft='', message='', hint='', routes=[], combo=0;
+const current = () => states[mode];
+const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)');
+
+function resetDraft() { draft=''; message=''; hint=''; }
+function focusWord() { $('word')?.focus({preventScroll:true}); }
 function soundIcon() {
-  $('sound').innerHTML='<svg width="21" height="21" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M3 9h4l5-4v14l-5-4H3z"/>'+(sound?'<path d="M16 8q5 4 0 8m2-11q8 7 0 14"/>':'<path d="m16 9 6 6m0-6-6 6"/>')+'</svg>';
+  const sound = soundOn();
+  $('sound').innerHTML='<svg width="21" height="21" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M3 9h4l5-4v14l-5-4H3z"/>'+
+    (sound?'<path d="M16 8q5 4 0 8m2-11q8 7 0 14"/>':'<path d="m16 9 6 6m0-6-6 6"/>')+'</svg>';
   $('sound').setAttribute('aria-pressed',String(sound));
   $('sound').setAttribute('aria-label',sound?'Turn sound off':'Turn sound on');
 }
-function view() {
-  $('guide').setAttribute('aria-pressed',String(guide));
-  $('daily').textContent=state.plate.daily?'Workshop plates':'Daily plate';
-  if(guide) {
-    $('page').innerHTML=guideMarkup(); $('back').onclick=toggleGuide; $('back').focus(); return;
+function selectMode(next) {
+  const previous = mode;
+  mode=next;
+  let dayChanged=false;
+  if (mode==='daily') {
+    const day=today();
+    dayChanged=states.daily?.plate.day!==day;
+    if (dayChanged) states.daily=openBridge(dailyPlate(day));
   }
-  $('page').innerHTML=benchMarkup(state);
-  if(state.done) {
+  if (mode==='endless') states.endless ||= openBridge(endlessPlate());
+  if (previous!==mode || dayChanged) { combo=0; resetDraft(); }
+  show(mode==='workshop'?'catalogue':'bench');
+}
+function show(next = 'bench', arrival = false) {
+  surface=next;
+  for (const name of ['daily','workshop','endless']) $(name).setAttribute('aria-pressed',String(name===mode));
+  $('guide').setAttribute('aria-pressed',String(surface==='guide'));
+  if (surface==='guide') {
+    $('page').innerHTML=guideMarkup();
+    $('back').onclick=closeGuide;
+    $('back').focus({preventScroll:true});
+    return;
+  }
+  if (surface==='catalogue') {
+    $('page').innerHTML=catalogueMarkup(plates,workshopStars,current().plate.plate);
+    $('all-rules').onclick=openGuide;
+    $('return-plate').onclick=()=>show();
+    $('page').querySelectorAll('[data-plate]').forEach(button=>button.onclick=()=>{
+      const plate=plates[Number(button.dataset.plate)];
+      if (current().plate!==plate) restart(plate);
+      else show();
+    });
+    return;
+  }
+  const state=current(), {plate}=state;
+  $('page').innerHTML=benchMarkup(state,plate.daily?streak(plate.day):0,highScore());
+  if (state.done) {
     $('stick').classList.add('receipt');
-    $('stick').innerHTML=receiptMarkup(state,bestScore(true));
-    $('next').onclick=()=>{
-      if(state.plate.daily) state=bookState;
-      else state=bookState=openBridge(plates[(state.plate.plate+1)%plates.length]);
-      resetDraft(); view();
-    };
-    $('replay').onclick=()=>{
-      state=openBridge(state.plate); if(state.plate.daily) dayState=state; else bookState=state;
-      resetDraft(); view();
-    };
+    if (arrival) $('stick').classList.add('arrival');
+    $('stick').innerHTML=receiptMarkup(state,plate.daily?streak(plate.day):0);
+    $('replay').onclick=()=>restart(plate);
+    if (plate.daily) $('copy').onclick=copyDaily;
+    else {
+      $('catalogue').onclick=()=>show('catalogue');
+      $('next').onclick=()=>plate.plate===plates.length-1?show('catalogue'):restart(plates[plate.plate+1]);
+    }
   } else {
     routes=reachableCuts(state);
-    $('stick').innerHTML=setterMarkup();
+    $('stick').innerHTML=setterMarkup(plate.endless);
     $('word').value=draft;
     $('word').oninput=e=>edit(e.target.value);
     $('erase').onclick=()=>edit(draft.slice(0,-1),true);
     $('lock').onclick=commit;
     $('undo').disabled=!state.cuts.length;
-    $('undo').onclick=()=>{ const cut=undoCut(state); resetDraft(); last='Removed '+upper(cut.word)+'. Try another tail.'; view(); };
+    $('undo').onclick=undo;
     $('hint').onclick=showHint;
-    document.querySelectorAll('[data-key]').forEach(b=>b.onclick=()=>edit(draft+b.dataset.key,true));
+    $('stick').querySelectorAll('[data-key]').forEach(b=>b.onclick=()=>edit(draft+b.dataset.key,true));
   }
-  renderRail(); proof();
-  if(state.done) $('next').focus({preventScroll:true}); else returnFocus();
+  renderRail();
+  proof(arrival);
+  if (arrival) playJoin();
+  if (state.done) $(plate.daily?'copy':'next').focus({preventScroll:true});
+  else focusWord();
 }
-function edit(text,focus=false) {
+function restart(plate) {
+  states[mode]=openBridge(plate);
+  combo=0;
+  resetDraft();
+  show();
+}
+function openGuide() { returnSurface=surface; show('guide'); }
+function closeGuide() { show(returnSurface); }
+function edit(text, focus=false) {
+  if (!remaining(current())) return;
   draft=text.toLowerCase().replace(/[^a-z]/g,'').slice(0,8);
-  if($('word').value!==draft) $('word').value=draft;
-  last=''; proof(); if(focus) returnFocus();
+  if ($('word').value!==draft) $('word').value=draft;
+  message='';
+  proof();
+  if (focus) focusWord();
 }
-function proof() {
+function proof(settled=false) {
+  const state=current(), {plate,cuts}=state;
   const cut=inspectCut(state,draft);
   $('bridge').innerHTML=drawBridge(state,draft,cut);
   $('score').textContent=score(state);
-  $('cuts').innerHTML='<strong>'+remaining(state)+'</strong> <span class="pips" aria-hidden="true">'+Array.from({length:state.plate.limit},(_,i)=>'<i class="'+(i<remaining(state)?'on':'')+'"></i>').join('')+'</span>';
-  $('aim').textContent=state.done?'Sealed on '+upper(state.plate.goal.slice(0,state.cuts.at(-1).close))+'.':cut.valid && cut.close?'Ready to seal on '+upper(state.plate.goal.slice(0,cut.close))+' for +'+2*cut.close+'.':'End your last word with '+upper(state.plate.goal.slice(0,2))+' or a longer prefix.';
-  if(state.done) return;
-  const exhausted=!remaining(state);
-  $('word').disabled=exhausted;
-  $('fit').textContent=exhausted?'Out of cuts':cut.valid?(cut.close?'Far bank in reach':cut.n>=4?'Master seam':cut.n===3?'Deep joint':'Steady joint')+'  /  +'+(cut.base+(cut.pin?4:0)+2*cut.close)+' pts':draft?(cut.partial?'Picking up the tail':cut.n?'Checking the word':'No fit yet'):last?'Joint ledger':'Next joint';
-  const cornered=!draft && state.cuts.length && !routes.some(c=>c.left<=remaining(state));
-  $('note').textContent=cornered?'No route fits the remaining cuts. Undo to try a different tail.':(last&&!draft?last+' ':'')+cut.note;
-  if(cut.valid && cut.pin) $('note').textContent+=' Brass '+upper(state.plate.pin)+' adds 4.';
-  $('fit').className=cut.valid?'good':'';
+  $('cuts').innerHTML='<strong>'+cuts.length+(plate.endless?'':' / '+plate.limit)+'</strong>'+
+    (plate.endless?'':'<span class="pips" aria-hidden="true">'+Array.from({length:plate.limit},(_,i)=>'<i class="'+(i<cuts.length?'on':'')+'"></i>').join('')+'</span>');
+  if (plate.endless) {
+    $('aim').textContent='Add a fresh rare letter for +5.';
+    $('par').textContent=highScore();
+  } else {
+    const seam=upper(plate.goal.slice(0,state.done?cuts.at(-1).close:cut.close || 2));
+    $('aim').textContent=state.done?'Sealed on '+seam+'.':cut.valid && cut.close?
+      'Ready to seal on '+seam+'.':'Finish on '+upper(plate.goal.slice(0,2))+' or a longer prefix.';
+  }
+  if (state.done) return;
+  const exhausted=!remaining(state), stranded=!routes.length;
+  const lostRoute=!draft && !plate.endless && cuts.length && !routes.some(c=>c.left<=remaining(state));
+  const depth=settled ? cuts.at(-1).n : cut.n || (cut.tail && draft.length===cut.tail.length ? cut.tail.length : 0);
+  const benefit=cut.valid ? cut.base+(cut.pin?4:0)+cut.rare+2*cut.close : 0;
+  const label=depth ? depth+'-LETTER '+(depth>=3?'DEEP JOINT':'JOINT') : cut.tail?'ALIGNING '+upper(cut.tail):'';
+  $('fit').textContent=exhausted?'OUT OF CUTS':stranded?'END OF THE GRAIN':label || 'MATCH THE TAIL';
+  $('fit').className=depth>=3?'deep':depth?'good':'';
+  if (benefit) $('fit').textContent+=' / +'+benefit+' pts';
+  $('note').textContent=exhausted?'Undo a cut to reopen the bridge.':stranded?
+    (plate.endless?'No unused word fits. Undo or start new timber.':'No unused word fits. Undo a cut to reopen the bridge.'):
+    lostRoute?'No route fits the cuts left. Undo to try a different tail.':message || cut.note;
+  $('feedback').textContent=message;
   $('lock').dataset.ready=String(cut.valid);
-  $('lock').disabled=exhausted;
+  $('lock').disabled=exhausted || stranded;
+  $('word').readOnly=exhausted;
   $('stick').querySelectorAll('[data-key], #erase').forEach(b=>b.disabled=exhausted);
 }
 function commit() {
-  const cut=lockCut(state,draft);
-  if(!cut.valid) {
+  const state=current(), cut=lockCut(state,draft);
+  if (!cut.valid) {
+    combo=0;
     $('note').textContent=cut.note;
-    $('word').animate([{transform:'translateX(-3px)'},{transform:'translateX(3px)'},{transform:'none'}],{duration:160});
-    returnFocus(); return;
+    $('fit').textContent='CUT NOT LOCKED';
+    $('fit').className='invalid';
+    $('feedback').textContent=cut.note;
+    if (!reduceMotion.matches) $('word').animate([{transform:'translateX(-3px)'},{transform:'translateX(3px)'},{transform:'none'}],{duration:160});
+    focusWord();
+    return;
   }
-  if(sound) knock(cut.n,state.done);
-  resetDraft(); last=upper(cut.word)+' locked for '+(cut.base+(cut.pin?4:0))+' points.';
-  view();
+  combo++;
+  if (soundOn()) void knock(cut.n,combo,state.done);
+  if (state.plate.endless) recordHigh(score(state));
+  if (state.done) recordBridge(state.plate,starsFor(state));
+  resetDraft();
+  message=upper(cut.word)+' locked · +'+(cut.base+cut.rare+(cut.pin?4:0))+' points.';
+  show('bench',true);
 }
-function trayChoices() {
-  // Mix a reachable cut with tempting side routes. Nothing locks on selection.
-  const hero=state.plate.plate===0?{paper:'perch',perch:'chisel',chisel:'elbow'}[tip(state)]:undefined;
-  const first=routes.find(c=>c.word===hero)||routes[0];
-  if(!first || !remaining(state)) return [];
-  const pick=[first];
-  for(const c of [...routes].sort((a,b)=>b.n-a.n || Math.abs(a.word.length-5)-Math.abs(b.word.length-5))) {
-    if(c.word!==first.word && pick.length<3) pick.push(c);
-  }
-  return pick.sort((a,b)=>a.word.localeCompare(b.word,'en'));
+function playJoin() {
+  if (reduceMotion.matches) return;
+  const end=[...document.querySelectorAll('#bridge .bridge-row.cut')].at(-1);
+  end?.animate([
+    {translate:'0 5px',opacity:.78},{translate:'0 -1px',opacity:1,offset:.73},{translate:'0 0',opacity:1}
+  ],{duration:220,easing:'cubic-bezier(.2,.8,.3,1)'});
+}
+function undo() {
+  const cut=undoCut(current());
+  if (!cut) return;
+  combo=0;
+  resetDraft();
+  message='Removed '+upper(cut.word)+'. Try another tail.';
+  show();
 }
 function renderRail() {
-  if(state.done) {
-    $('rail').innerHTML='<div class="railname"><span class="caption">SIGNED ROUTE</span></div><div class="signedroute">'+[state.plate.start,...state.cuts.map(c=>c.word),state.plate.goal].map(upper).join(' <i>→</i> ')+'</div>'; return;
+  const state=current(), {plate,cuts}=state;
+  const rail=$('rail');
+  const pinSet=cuts.some(c=>c.pin);
+  const pin=plate.endless?'<button class="outline new-timber" id="new-run" title="Start from a new word; your best stays">New timber ↗</button>':
+    `<div class="pin"><b>◆ ${upper(plate.pin)}</b> ${pinSet?'Pin set · +4':'Brass pin · +4'}</div>`;
+  if (state.done) {
+    rail.innerHTML='<span class="caption railname">SIGNED ROUTE</span><div class="signedroute">'+[plate.start,...cuts.map(c=>c.word),plate.goal].map(upper).join(' <i>→</i> ')+'</div>';
+  } else if (hint) {
+    rail.innerHTML='<span class="caption railname">HINT</span><b class="hinttext" id="hint-text" role="status">'+hint+'</b><button class="trayback" id="trayback">Close hint</button>'+pin;
+    $('trayback').onclick=()=>{hint=''; renderRail(); focusWord();};
+  } else if (plate.endless) {
+    rail.innerHTML='<span class="caption railname">JOINT POINTS</span><div class="endless-rates"><span>2 letters <b>+10</b></span><span>3 letters <b>+30</b></span><span>4+ letters <b>+60</b></span></div>'+pin;
+  } else if (plate.plate===0 && !cuts.length) {
+    const picks=['perch','error','erase'].filter(w=>routes.some(c=>c.word===w));
+    rail.innerHTML='<span class="caption railname">TRY A FIRST CUT</span><div class="chips">'+picks.map(word=>'<button data-choice="'+word+'">'+upper(word)+'</button>').join('')+'</div>'+pin;
+    rail.querySelectorAll('[data-choice]').forEach(b=>b.onclick=()=>edit(b.dataset.choice,true));
+  } else {
+    rail.innerHTML='<span class="bench-note">Lock a word with <kbd>Enter</kbd> · Undo from an empty input with <kbd>Backspace</kbd></span>'+pin;
   }
-  const choices=trayChoices();
-  $('rail').innerHTML='<div class="railname"><span class="caption">'+(hint?'SEAM HINT':'WORD TRAY')+'</span></div>'+
-    (hint?'<b class="hinttext">'+hint+'</b><button class="trayback" id="trayback">Word tray ↩</button>': '<div class="chips">'+(choices.length?choices.map(c=>'<button data-choice="'+c.word+'">'+upper(c.word)+'</button>').join(''):'<span>Undo a cut to reopen the route.</span>')+'</div>')+
-    '<div class="pin"><b>◆ '+upper(state.plate.pin)+'</b> '+(brassPoints(state)?'Pin set · +4':'Brass pin · +4')+'</div>';
-  $('trayback')?.addEventListener('click',()=>{hint='';renderRail();returnFocus();});
-  $('rail').querySelectorAll('[data-choice]').forEach(b=>b.onclick=()=>edit(b.dataset.choice,true));
+  $('new-run')?.addEventListener('click',()=>restart(endlessPlate(plate.start)));
 }
 function showHint() {
-  const best=routes.find(c=>c.left<=remaining(state)), w=best?.word;
-  hint=best?'Try '+upper(w.slice(0,best.n))+'…'+(w.length-best.n>2?upper(w.slice(-2)):w.length-best.n===2?upper(w.slice(-1)):'')+' ('+w.length+' letters). '+(best.left===1?'This cut reaches the far bank.':'A '+best.left+'-cut route still fits.'):'No route fits the cuts left. Undo the last joint.';
-  renderRail();returnFocus();
-}
-function toggleGuide() {guide=!guide;view();}
-$('mark').innerHTML=makersMark;
-$('guide').onclick=toggleGuide;
-$('daily').onclick=()=>{
-  guide=false;
-  if(state.plate.daily) state=bookState;
+  const state=current(), {plate}=state;
+  const best=plate.endless ? routes[0] : routes.find(c=>c.left<=remaining(state));
+  if (!best) hint='No route fits from here. Undo and try a different tail.';
   else {
-    const day=Math.floor(Date.now()/86400000);
-    if(dayState?.plate.day!==day) dayState=openBridge(dailyPlate(day,certifyPair));
-    state=dayState;
+    const word=best.word, first=upper(word[0]);
+    const last=word.length-best.n>1?' and ends with '+upper(word.at(-1)):'';
+    const direction=plate.endless ? (best.onward?' It leaves room for another cut.':' It is a final cut.') :
+      (best.left===1?' It reaches the far bank.':' A '+best.left+'-cut route still fits.');
+    hint=best.n+'-letter joint · '+word.length+' letters, starts with '+first+last+'.'+direction;
   }
-  resetDraft(); view();
+  renderRail();
+  focusWord();
+}
+async function copyDaily() {
+  const value=shareText(current()), button=$('copy'), status=$('copy-status');
+  try {
+    await navigator.clipboard.writeText(value);
+    if (button.isConnected) status.textContent='Copied to clipboard.';
+  } catch {
+    if (!button.isConnected) return;
+    const field=document.createElement('textarea');
+    field.className='manual-share';
+    field.readOnly=true;
+    field.value=value;
+    field.setAttribute('aria-label','Daily result to copy');
+    const existing=$('stick').querySelector('textarea');
+    if (existing) existing.replaceWith(field);
+    else $('stick').querySelector('.share-card').after(field);
+    field.focus();
+    field.select();
+    status.textContent='Use your copy shortcut.';
+  }
+}
+$('mark').innerHTML=makersMark;
+$('guide').onclick=()=>surface==='guide'?closeGuide():openGuide();
+for (const name of ['daily','workshop','endless']) $(name).onclick=()=>selectMode(name);
+$('sound').onclick=()=>{
+  const next=!soundOn();
+  setSound(next);
+  soundIcon();
+  if (next) void knock(2);
 };
-$('sound').onclick=()=>{sound=!sound;soundIcon();if(sound) knock(2,false);};
-document.addEventListener('keydown',e=>{
-  if(guide){ if(e.key==='Escape'){e.preventDefault();toggleGuide();} return; }
-  if(e.ctrlKey||e.altKey||e.metaKey||state.done||!remaining(state)) return;
-  if(e.key==='Enter' && document.activeElement===$('word')){e.preventDefault();commit();}
-  else if(document.activeElement!==$('word') && /^[a-z]$/i.test(e.key)){e.preventDefault();edit(draft+e.key,true);}
+document.addEventListener('keydown',event=>{
+  if (event.key==='Escape' && surface!=='bench') {
+    event.preventDefault();
+    if (surface==='guide') closeGuide();
+    else show();
+    return;
+  }
+  if (surface!=='bench'||current().done||event.ctrlKey||event.altKey||event.metaKey||event.isComposing) return;
+  if (event.key==='Backspace' && !draft && current().cuts.length) {
+    event.preventDefault(); undo();
+  } else if (event.key==='Enter' && document.activeElement===$('word')) {
+    event.preventDefault();
+    if (!$('lock').disabled) commit();
+  } else if (document.activeElement!==$('word') && /^[a-z]$/i.test(event.key)) {
+    event.preventDefault(); edit(draft+event.key,true);
+  }
 });
-soundIcon(); view();
+soundIcon();
+show();

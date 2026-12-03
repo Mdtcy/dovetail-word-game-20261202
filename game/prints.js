@@ -24,3 +24,18 @@ export function sealPrint() {
   }).join(' ');
   return `<svg class="seal" viewBox="0 0 100 100" aria-hidden="true"><polygon points="${scallop}" fill="#dfba67" stroke="#634a29"/><g fill="none" stroke="#695435"><circle cx="50" cy="50" r="36"/><circle cx="50" cy="50" r="32" stroke-dasharray="1 3"/><path stroke-width="4" d="m32 51 12 11 24-27"/></g></svg>`;
 }
+
+// An end-grain cut: each growth ring wanders around the pith, like a burin line.
+export function timberPrint() {
+  const rings = Array.from({length:12},(_,ring) => {
+    const scale = 4+ring*3.1;
+    const points = Array.from({length:48},(_,step) => {
+      const a=step*Math.PI/24, radius=scale*(1+.045*Math.sin(a*5+ring*.31)+.09*Math.cos(a*3));
+      return [79+Math.cos(a)*radius*1.32,49+Math.sin(a)*radius].map(n=>n.toFixed(1)).join(' ');
+    });
+    return `<path d="M${points.join('L')}Z" stroke-width="${ring%3===0?1.35:.72}"/>`;
+  }).join('');
+  return `<svg viewBox="0 0 180 95" class="trestle timber-print" aria-hidden="true"><g stroke="currentColor" fill="none" stroke-linejoin="round" stroke-linecap="round">
+    <path d="m112 19 39 9 8 6 5 12-2 18-10 12-52 9m26-54 24 6m-25 3 33 5m-29 11 29-2m-34 13 33-5m-39 16 28-4m-68-27 17 2 13 13m-43-43 7 15m-32 33 15-5"/>
+    ${rings}<path d="m8 78 19 3m-11 6 34 2m76-2 45-5m-11-58 11 1" opacity=".55"/></g></svg>`;
+}
